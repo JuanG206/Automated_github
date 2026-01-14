@@ -1,0 +1,224 @@
+#!/bin/bash
+
+# ==========================================================
+# GitHub Repository Manager
+# Interactive tool for managing GitHub repositories using gh
+# ==========================================================
+
+# ---------------- USER CONFIGURATION ----------------
+
+# GitHub username (must be exported before running)
+GITHUB_USER="${GITHUB_USER:-}"
+
+# Directory where repositories will be cloned
+TARGET_DIR="${TARGET_DIR:-$HOME/github-repos}"
+
+# ---------------- VALIDATION ----------------
+
+if [[ -z "$GITHUB_USER" ]]; then
+    echo "ERROR: GITHUB_USER is not set."
+    echo "Export your GitHub username before running:"
+    echo "  export GITHUB_USER=\"your-username\""
+    exit 1
+fi
+
+for cmd in gh jq git; do
+    if ! command -v "$cmd" &>/dev/null; then
+        echo "ERROR: Required command not found: $cmd"
+        exit 1
+    fi
+done
+
+# ---------------- HELPER FUNCTIONS ----------------
+
+list_repo_names() {
+    gh repo list "$GITHUB_USER" --limit 1000 --json name \
+        | jq -r '.[].name'
+}
+
+select_repository() {
+    local repos
+    mapfile -t repos < <(list_repo_names)
+
+    if [[ ${#repos[@]} -eq 0 ]]; then
+        echo "No repositories found."
+        return 1
+    fi
+
+    echo "Available repositories:"
+    for i in "${!repos[@]}"; do
+        echo "$((i+1))) ${repos[$i]}"
+    done
+
+    read -p "Select repository (number or name): " input
+
+    if [[ "$input" =~ ^[0-9]+$ ]] && (( input >= 1 && input <= ${#repos[@]} )); then
+        echo "${repos[$((input-1))]}"
+    else
+        echo "$input"
+    fi
+}
+
+# ---------------- BRANCH MANAGEMENT ----------------
+
+set_main_branch() {
+    local repo="$1"
+
+    local current
+    current=$(gh repo view "$GITHUB_USER/$repo" \
+        --json defaultBranchRef \
+        --jq '.defaultBranchRef.name' 2>/dev/null)
+
+    if [[ "$current" == "master" ]]; then
+        echo "Renaming default branch from master to main..."
+        gh api repos/"$GITHUB_USER"/"$repo"/branches/master/rename \
+            -f new_name=main >/dev/null
+    fi
+}
+
+create_branch() {
+    local repo="$1"
+
+    read -p "New branch name: " branch
+    [[ -z "$branch" ]] && return
+
+    local base_sha
+    base_sha=$(gh api repos/"$GITHUB_USER"/"$repo"/branches/main \
+        -q '.commit.sha' 2>/dev/null)
+
+    if [[ -z "$base_sha" ]]; then
+        echo "ERROR: Repository has no main branch."
+        return 1
+    fi
+
+    gh api repos/"$GITHUB_USER"/"$repo"/git/refs \
+        -f ref="refs/heads/$branch" \
+        -f sha="$base_sha" >/dev/null
+
+    echo "Branch '$branch' created."
+}
+
+delete_branch() {
+    local repo="$1"
+
+    mapfile -t branches < <(
+        gh api repos/"$GITHUB_USER"/"$repo"/branches \
+        --jq '.[].name' | grep -vE '^(main|master)$'
+    )
+
+    if [[ ${#branches[@]} -eq 0 ]]; then
+        echo "No branches available for deletion."
+        return
+    fi
+
+    echo "Branches:"
+    for i in "${!branches[@]}"; do
+        echo "$((i+1))) ${branches[$i]}"
+    done
+
+    read -p "Branch to delete (number or name): " input
+
+    local target="$input"
+    if [[ "$input" =~ ^[0-9]+$ ]] && (( input >= 1 && input <= ${#branches[@]} )); then
+        target="${branches[$((input-1))]}"
+    fi
+
+    read -p "Confirm deletion of '$target' (yes/no): " confirm
+    [[ "$confirm" != "yes" ]] && return
+
+    gh api repos/"$GITHUB_USER"/"$repo"/git/refs/heads/"$target" -X DELETE
+    echo "Branch '$target' deleted."
+}
+
+merge_to_main() {
+    local repo="$1"
+
+    if ! git rev-parse --is-inside-work-tree &>/dev/null; then
+        echo "Run this inside a local git repository."
+        return 1
+    fi
+
+    local branch
+    branch=$(git branch --show-current)
+
+    [[ "$branch" == "main" ]] && return
+
+    git push origin "$branch" >/dev/null
+
+    gh pr create \
+        --title "Merge $branch into main" \
+        --body "Automated merge using gh-menu.sh" \
+        --base main \
+        --head "$branch" >/dev/null
+
+    gh pr merge "$branch" --squash --delete-branch
+}
+
+# ---------------- REPOSITORY ACTIONS ----------------
+
+create_repo() {
+    read -p "Repository name: " repo
+    [[ -z "$repo" ]] && return
+
+    gh repo create "$repo" --public --add-readme
+    set_main_branch "$repo"
+}
+
+clone_repo() {
+    list_repo_names
+    read -p "Repository to clone: " repo
+
+    mkdir -p "$TARGET_DIR"
+    cd "$TARGET_DIR" || return
+
+    git clone "git@github.com:$GITHUB_USER/$repo.git"
+}
+
+clone_all_repos() {
+    mkdir -p "$TARGET_DIR"
+    cd "$TARGET_DIR" || return
+
+    gh repo list "$GITHUB_USER" --limit 1000 --json sshUrl \
+        | jq -r '.[].sshUrl' \
+        | xargs -n1 git clone
+}
+
+delete_repo() {
+    list_repo_names
+    read -p "Repository to delete (PERMANENT): " repo
+
+    read -p "Type DELETE to confirm: " confirm
+    [[ "$confirm" != "DELETE" ]] && return
+
+    gh repo delete "$GITHUB_USER/$repo" --yes
+}
+
+# ---------------- MAIN MENU ----------------
+
+while true; do
+    echo ""
+    echo "GitHub Repository Manager"
+    echo "1) Manage repository branches"
+    echo "2) Create repository"
+    echo "3) Clone repository"
+    echo "4) Clone all repositories"
+    echo "5) Delete repository"
+    echo "6) Exit"
+
+    read -p "Select option: " opt
+
+    case "$opt" in
+        1)
+            repo=$(select_repository) || continue
+            set_main_branch "$repo"
+            create_branch "$repo"
+            ;;
+        2) create_repo ;;
+        3) clone_repo ;;
+        4) clone_all_repos ;;
+        5) delete_repo ;;
+        6) exit 0 ;;
+        *) echo "Invalid option." ;;
+    esac
+done
+

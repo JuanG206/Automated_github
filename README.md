@@ -1,42 +1,65 @@
-# Automated_github
-Script that automate github funtions trough the terminal
+# GitHub Repository Manager (Bash)
 
-# 🧑‍💻 gh-menu: Interactive Repository Management Menu using GitHub CLI
+Interactive Bash script to manage GitHub repositories using the
+GitHub CLI (`gh`) and `jq`.
 
-This is a robust and highly portable Bash script designed to simplify common Git and GitHub tasks through a command-line menu. It leverages the power of the **GitHub CLI (`gh`)** and `jq` to manage repositories, create/delete branches, perform merges (using squash), and handle cloning operations interactively.
+This project provides a menu-driven interface to automate common
+GitHub repository and branch management tasks in a safe and
+structured way.
 
-**Note:** This script is entirely portable and contains no hardcoded paths, user credentials, or sensitive information. It automatically authenticates using the user's existing `gh CLI` session.
+## Features
+- Create and delete GitHub repositories
+- Clone a specific repository or all repositories
+- Enforce `main` as the default branch
+- Create and delete remote branches
+- Merge the current branch into `main` using Pull Requests (squash)
+- Protects `main` / `master` from accidental deletion
+- Works with public and private repositories
 
-## 🚀 Prerequisites
+## Requirements
+- Linux or Unix-like system
+- `bash`
+- `git`
+- `gh` (GitHub CLI)
+- `jq`
 
-To use this script, you must have the following tools installed on your system:
-
-1.  **Git:** The version control system.
-2.  **GitHub CLI (`gh`):** The official GitHub command-line interface.
-3.  **jq:** A lightweight and flexible command-line JSON processor.
-
-### Required Authentication
-
-Before running the script, you must be logged in to the GitHub CLI and have granted the necessary permissions.
-
-1.  **Log in (if you haven't already):**
-    ```bash
-    gh auth login
-    ```
-2.  **Add Delete Permission (If you plan to use Option 5):**
-    ```bash
-    gh auth refresh -h github.com -s delete_repo
-    ```
-
-## 📋 Usage Instructions
-
-### 1. Save the Script
-
-Save the Bash script content provided below into a file named `gh-menu.sh` (or just `gh-menu`).
-
-### 2. Grant Execute Permissions
-
-Make the script executable:
+## Installation
 
 ```bash
+git clone https://github.com/your-username/github-repo-manager.git
+cd github-repo-manager
 chmod +x gh-menu.sh
+
+
+Configuration..
+
+Before running the script, export your GitHub username:
+-> export GITHUB_USER="your-github-username"
+
+Optional: define where repositories will be cloned:
+
+-> export TARGET_DIR="$HOME/github-repos"
+
+Usage
+
+Run the script:
+./gh-menu.sh
+
+- Use the interactive menu to manage repositories and branches.
+
+
+-Notes-
+
+- You must be authenticated with GitHub CLI (gh auth login)
+
+- SSH access to GitHub is recommended
+
+- Some actions require running the script inside a local git repository
+
+- This script performs destructive actions (repository/branch deletion)
+
+
+- Disclaimer -
+
+Use at your own risk!  Always verify the selected repository or branch
+before confirming destructive operations.
