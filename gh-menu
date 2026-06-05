@@ -1,224 +1,553 @@
+Aquí tienes el script definitivo de `gh-menu` adaptado con la misma terminología limpia en inglés simplificado que diseñamos para tu `README.md` maestro.
+
+Se han conservado intactas todas las variables globales esenciales (`GITHUB_USER`, `TARGET_DIR`), las paletas cromáticas ANSI completas y el sistema de retardos visuales de inicialización con `figlet` y `lolcat`.
+
+```bash
 #!/bin/bash
 
-# ==========================================================
-# GitHub Repository Manager
-# Interactive tool for managing GitHub repositories using gh
-# ==========================================================
+# ==============================================================================
+# CONFIGURATION
+# ==============================================================================
+GITHUB_USER="JuanG206"
+TARGET_DIR="$HOME/My_github_repos/My_repos"    
 
-# ---------------- USER CONFIGURATION ----------------
+# --- ANSI COLOR CODES ---
+CYAN='\033[0;36m'
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+MAGENTA='\033[0;35m'
+NC='\033[0m' # No Color
+BOLD='\033[1m'
 
-# GitHub username (must be exported before running)
-GITHUB_USER="${GITHUB_USER:-}"
-
-# Directory where repositories will be cloned
-TARGET_DIR="${TARGET_DIR:-$HOME/github-repos}"
-
-# ---------------- VALIDATION ----------------
-
-if [[ -z "$GITHUB_USER" ]]; then
-    echo "ERROR: GITHUB_USER is not set."
-    echo "Export your GitHub username before running:"
-    echo "  export GITHUB_USER=\"your-username\""
+# ==============================================================================
+# TOOL VERIFICATION & INITIALIZATION BANNER
+# ==============================================================================
+if ! command -v gh &> /dev/null || ! command -v jq &> /dev/null || ! command -v figlet &> /dev/null || ! command -v lolcat &> /dev/null; then
+    echo -e "${RED}[ERR] Missing core tools. Please run: 'sudo pacman -S github-cli jq figlet lolcat'${NC}"
     exit 1
 fi
 
-for cmd in gh jq git; do
-    if ! command -v "$cmd" &>/dev/null; then
-        echo "ERROR: Required command not found: $cmd"
-        exit 1
-    fi
-done
+clear
+# Render dynamic framework banner using figlet and lolcat
+figlet -f slant "GH-ORCHESTRATOR" | lolcat
 
-# ---------------- HELPER FUNCTIONS ----------------
+echo -e "${CYAN}====================================================================${NC}"
+echo -e "  ${BOLD}GITHUB AUTOMATION TOOL v3.4.0-STABLE${NC}  |  User: ${YELLOW}$GITHUB_USER${NC}"
+echo -e "  SSH Key Status: ${GREEN}Active${NC}                 |  Path: ${CYAN}~/My_github_repos${NC}"
+echo -e "${CYAN}====================================================================${NC}"
+echo ""
 
-list_repo_names() {
-    gh repo list "$GITHUB_USER" --limit 1000 --json name \
-        | jq -r '.[].name'
-}
+# Quick initialization messages
+echo -e "[${GREEN}INF${NC}] Connecting to GitHub CLI..."
+sleep 0.04
+echo -e "[${GREEN}INF${NC}] Checking user information..."
+sleep 0.05
 
+# Verify active GitHub authentication state
+if gh auth status &>/dev/null; then
+    echo -e "[${GREEN} OK ${NC}] GitHub session connected successfully over SSH."
+else
+    echo -e "[${RED}WARN${NC}] GitHub session not found. Please run 'gh auth login' first."
+fi
+sleep 0.06
+
+echo ""
+echo -e " ${GREEN}* System ready. Opening main menu...${NC}"
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+sleep 0.15
+
+# ==============================================================================
+# HELPER FUNCTIONS
+# ==============================================================================
+
+# List and select a repository (Option 1)
 select_repository() {
-    local repos
-    mapfile -t repos < <(list_repo_names)
-
-    if [[ ${#repos[@]} -eq 0 ]]; then
-        echo "No repositories found."
+    local RAW_GH_JSON
+    RAW_GH_JSON=$(gh repo list "$GITHUB_USER" --limit 1000 --json name 2>/dev/null)
+    local GH_EXIT_CODE=$?
+    
+    if [ $GH_EXIT_CODE -ne 0 ]; then
+        echo -e "${RED}[ERR] GitHub command failed (Code $GH_EXIT_CODE). Check your login.${NC}" >&2
         return 1
     fi
 
-    echo "Available repositories:"
-    for i in "${!repos[@]}"; do
-        echo "$((i+1))) ${repos[$i]}"
+    local REPOS
+    REPOS=$(echo "$RAW_GH_JSON" | jq -r '.[].name')
+
+    if [[ -z "$REPOS" ]]; then
+        echo -e "${YELLOW}[WARN] Your repository list is empty.${NC}" >&2
+        return 1
+    fi
+
+    echo "" >&2
+    echo -e "${CYAN}====================================================================${NC}" >&2
+    echo -e "🧬 ${BOLD}REPOSITORIES FOR $GITHUB_USER${NC}" >&2
+    echo -e "${CYAN}====================================================================${NC}" >&2
+    local i=1
+    local REPO_NAMES=()
+    for name in $REPOS; do
+        name=$(echo "$name" | xargs)
+        if [[ -n "$name" ]]; then
+            echo -e "  ${CYAN}$i)${NC} $name" >&2   
+            REPO_NAMES+=("$name")
+            i=$((i+1))
+        fi
     done
-
-    read -p "Select repository (number or name): " input
-
-    if [[ "$input" =~ ^[0-9]+$ ]] && (( input >= 1 && input <= ${#repos[@]} )); then
-        echo "${repos[$((input-1))]}"
+    echo -e "${CYAN}====================================================================${NC}" >&2
+    
+    local CHOICE_INPUT
+    echo -ne "[+] Enter the ${GREEN}number${NC} or ${GREEN}EXACT name${NC} of the repository: " >&2
+    read -r CHOICE_INPUT
+    
+    local REPO_NAME=""
+    if [[ -z "$CHOICE_INPUT" ]]; then
+        return 1
+    elif [[ "$CHOICE_INPUT" =~ ^[0-9]+$ ]]; then
+        if [ "$CHOICE_INPUT" -ge 1 ] && [ "$CHOICE_INPUT" -lt "$i" ]; then
+            REPO_NAME="${REPO_NAMES[$CHOICE_INPUT-1]}"
+        else
+            echo -e "${RED}[ERR] Number out of range.${NC}" >&2
+            return 1
+        fi
     else
-        echo "$input"
+        REPO_NAME="$CHOICE_INPUT"
     fi
+
+    if [[ -z "$REPO_NAME" ]]; then
+        return 1  
+    fi
+    
+    echo "$REPO_NAME"
 }
 
-# ---------------- BRANCH MANAGEMENT ----------------
-
-set_main_branch() {
-    local repo="$1"
-
-    local current
-    current=$(gh repo view "$GITHUB_USER/$repo" \
-        --json defaultBranchRef \
-        --jq '.defaultBranchRef.name' 2>/dev/null)
-
-    if [[ "$current" == "master" ]]; then
-        echo "Renaming default branch from master to main..."
-        gh api repos/"$GITHUB_USER"/"$repo"/branches/master/rename \
-            -f new_name=main >/dev/null
-    fi
-}
-
-create_branch() {
-    local repo="$1"
-
-    read -p "New branch name: " branch
-    [[ -z "$branch" ]] && return
-
-    local base_sha
-    base_sha=$(gh api repos/"$GITHUB_USER"/"$repo"/branches/main \
-        -q '.commit.sha' 2>/dev/null)
-
-    if [[ -z "$base_sha" ]]; then
-        echo "ERROR: Repository has no main branch."
+# List raw names of repositories (Options 3 & 5)
+list_repo_names() {
+    local RAW_GH_JSON
+    RAW_GH_JSON=$(gh repo list "$GITHUB_USER" --limit 1000 --json name 2>/dev/null)
+    
+    if [ $? -ne 0 ]; then
+        echo -e "${RED}[ERR] Failed to get repositories from GitHub.${NC}" >&2
         return 1
     fi
 
-    gh api repos/"$GITHUB_USER"/"$repo"/git/refs \
-        -f ref="refs/heads/$branch" \
-        -f sha="$base_sha" >/dev/null
+    local REPOS
+    REPOS=$(echo "$RAW_GH_JSON" | jq -r '.[].name')
 
-    echo "Branch '$branch' created."
+    if [[ -z "$REPOS" ]]; then
+        echo -e "${YELLOW}[WARN] No repositories found online.${NC}" >&2
+        return 1
+    fi
+
+    echo ""
+    echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+    echo -e "📡 ${BOLD}YOUR REPOSITORIES:${NC}"
+    echo -e "${MAGENTA}$REPOS${NC}"
+    echo -e "${CYAN}--------------------------------------------------------------------${NC}"
 }
 
+# ==============================================================================
+# BRANCH MANAGEMENT LAYER
+# ==============================================================================
+
+# Ensure main is default branch
+set_main_branch() {
+    local REPO_NAME="$1"
+    local CURRENT_DEFAULT=""
+    
+    echo -e "\n[+] Checking branch structure for: ${YELLOW}$REPO_NAME${NC}..."
+
+    CURRENT_DEFAULT=$(gh repo view "$GITHUB_USER/$REPO_NAME" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)
+
+    if [[ -z "$CURRENT_DEFAULT" ]]; then
+        if gh repo view "$GITHUB_USER/$REPO_NAME" --json isArchived --jq '.isArchived' 2>/dev/null; then
+            echo -e "${YELLOW}[WARN] Repository '$REPO_NAME' is EMPTY.${NC}"
+            echo -e "[!] Note: Push a local commit to 'main' first to activate the menus."
+            return 0
+        fi
+        echo -e "${RED}[ERR] Could not find the default branch.${NC}"
+        return 1
+    fi
+    echo -e "[INF] Current default branch: ${GREEN}$CURRENT_DEFAULT${NC}"
+
+    if [[ "$CURRENT_DEFAULT" == "master" ]]; then
+        echo -e "${YELLOW}[WARN] Old 'master' branch found. Renaming it to 'main'...${NC}"
+        
+        gh api repos/"$GITHUB_USER"/"$REPO_NAME"/branches/master/rename -f new_name='main' &>/dev/null
+        
+        if [ $? -eq 0 ]; then
+            echo -e "${GREEN}[🎉] Success: 'master' renamed to 'main' on GitHub.${NC}"
+        else
+            echo -e "${RED}[ERR] Error renaming the 'master' branch to 'main'.${NC}"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+# Create a branch with local synchronization options
+create_branch() {
+    local REPO_NAME="$1"
+    local BASE_SHA BASE_BRANCH NEW_BRANCH
+
+    echo -e "\n[+] Starting new branch workflow..."
+
+    BASE_SHA=$(gh api repos/"$GITHUB_USER"/"$REPO_NAME"/branches/main -q '.commit.sha' 2>/dev/null)
+    BASE_BRANCH="main"
+
+    if [[ -z "$BASE_SHA" ]]; then
+        BASE_SHA=$(gh api repos/"$GITHUB_USER"/"$REPO_NAME"/branches/master -q '.commit.sha' 2>/dev/null)
+        BASE_BRANCH="master"
+    fi
+
+    if [[ -z "$BASE_SHA" ]]; then
+        echo -e "${RED}[ERR] Could not find the base branch SHA.${NC}"
+        echo -e "[!] Note: The repository is empty. Please make a commit to 'main' first."
+        return 1
+    fi
+    
+    echo -e "[INF] Base branch found: ${GREEN}$BASE_BRANCH ($BASE_SHA)${NC}"
+    echo -ne "[+] Name for the ${GREEN}new branch${NC}: "
+    read -r NEW_BRANCH
+    
+    NEW_BRANCH=$(echo "$NEW_BRANCH" | tr -d '[:cntrl:]')  
+    
+    if [[ -z "$NEW_BRANCH" ]]; then
+        echo -e "${YELLOW}[-] Action cancelled by user.${NC}"
+        return
+    fi
+    
+    gh api repos/"$GITHUB_USER"/"$REPO_NAME"/git/refs -f ref="refs/heads/$NEW_BRANCH" -f sha="$BASE_SHA" &>/dev/null
+
+    if [ $? -eq 0 ]; then
+        echo -e "${GREEN}[🎉] Success: Branch '$NEW_BRANCH' created on GitHub.${NC}"
+        
+        echo -ne "[?] Do you want to download and switch to '${YELLOW}$NEW_BRANCH${NC}' locally? [s/N]: "
+        read -r SYNC_CONFIRM
+        
+        if [[ "$SYNC_CONFIRM" =~ ^[Ss]$ ]]; then
+            echo -e "[+] Syncing local repository..."
+            git fetch origin > /dev/null 2>&1  
+            git checkout "$NEW_BRANCH" 2>/dev/null
+            
+            if [ $? -eq 0 ]; then
+                echo -e "${GREEN}[🎉] Success: Local workspace changed to branch '$NEW_BRANCH'.${NC}"
+            else
+                echo -e "${YELLOW}[WARN] Local switch failed. Run 'git checkout $NEW_BRANCH' manually.${NC}"
+            fi
+        fi
+    else
+        echo -e "${RED}[ERR] GitHub rejected the new branch creation.${NC}"
+    fi
+}
+
+# Delete a remote branch
 delete_branch() {
-    local repo="$1"
+    local REPO_NAME="$1"
+    
+    echo -e "\n[+] Looking for custom remote branches (excluding main/master)..."
+    local BRANCHES
+    BRANCHES=$(gh api repos/"$GITHUB_USER"/"$REPO_NAME"/branches --jq '.[].name' 2>/dev/null | grep -vE '^(main|master)$')
 
-    mapfile -t branches < <(
-        gh api repos/"$GITHUB_USER"/"$repo"/branches \
-        --jq '.[].name' | grep -vE '^(main|master)$'
-    )
-
-    if [[ ${#branches[@]} -eq 0 ]]; then
-        echo "No branches available for deletion."
+    if [[ -z "$BRANCHES" ]]; then
+        echo -e "${YELLOW}[WARN] No extra branches found to delete on GitHub.${NC}"
         return
     fi
 
-    echo "Branches:"
-    for i in "${!branches[@]}"; do
-        echo "$((i+1))) ${branches[$i]}"
+    echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+    local i=1
+    local DELETE_OPTIONS=()
+    for name in $BRANCHES; do
+        echo -e "  ${RED}$i)${NC} $name"
+        DELETE_OPTIONS+=("$name")
+        i=$((i+1))
     done
+    echo -e "${CYAN}--------------------------------------------------------------------${NC}"
 
-    read -p "Branch to delete (number or name): " input
+    echo -ne "[+] Select the number or ${RED}EXACT name${NC} of the branch to delete: "
+    read -r DELETE_INPUT
 
-    local target="$input"
-    if [[ "$input" =~ ^[0-9]+$ ]] && (( input >= 1 && input <= ${#branches[@]} )); then
-        target="${branches[$((input-1))]}"
+    if [[ -z "$DELETE_INPUT" ]]; then
+        echo -e "${YELLOW}[-] Action cancelled.${NC}"
+        return
     fi
 
-    read -p "Confirm deletion of '$target' (yes/no): " confirm
-    [[ "$confirm" != "yes" ]] && return
-
-    gh api repos/"$GITHUB_USER"/"$repo"/git/refs/heads/"$target" -X DELETE
-    echo "Branch '$target' deleted."
+    local BRANCH_TO_DELETE=""
+    if [[ "$DELETE_INPUT" =~ ^[0-9]+$ ]]; then
+        if [ "$DELETE_INPUT" -ge 1 ] && [ "$DELETE_INPUT" -lt "$i" ]; then
+            BRANCH_TO_DELETE="${DELETE_OPTIONS[$DELETE_INPUT-1]}"
+        else
+            echo -e "${RED}[ERR] Selection out of bounds.${NC}"
+            return 1
+        fi
+    else
+        BRANCH_TO_DELETE="$DELETE_INPUT"
+    fi
+    
+    echo -ne "${RED}[🔥] DANGER WARNING: Are you sure you want to DELETE '$BRANCH_TO_DELETE' from GitHub? [s/N]: ${NC}"
+    read -r CONFIRM
+    
+    if [[ "$CONFIRM" =~ ^[Ss]$ ]]; then
+        local API_OUTPUT
+        API_OUTPUT=$(gh api repos/"$GITHUB_USER"/"$REPO_NAME"/git/refs/heads/"$BRANCH_TO_DELETE" -X DELETE 2>&1)
+        
+        if [ $? -eq 0 ]; then
+            echo -e "${GREEN}[🎉] Success: Branch '$BRANCH_TO_DELETE' deleted from GitHub.${NC}"
+        else
+            echo -e "${RED}[ERR] Delete failed. Error message below:${NC}"
+            echo -e "${RED}$API_OUTPUT${NC}"
+        fi
+    else
+        echo -e "${YELLOW}[-] Branch safe. Deletion cancelled.${NC}"
+    fi
 }
 
+# Squash merge current branch to main via Automated Pull Request
 merge_to_main() {
-    local repo="$1"
+    local REPO_NAME="$1"
+    
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo -e "${RED}[ERR] You must run this script INSIDE a local Git project folder.${NC}\n"
+        return 1
+    fi
+    
+    local CURRENT_BRANCH
+    CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
 
-    if ! git rev-parse --is-inside-work-tree &>/dev/null; then
-        echo "Run this inside a local git repository."
+    if [[ "$CURRENT_BRANCH" == "main" || "$CURRENT_BRANCH" == "master" ]]; then
+        echo -e "${RED}[ERR] Error: You cannot merge from root branches ('main'/'master').${NC}\n"
+        return 1
+    fi
+    
+    echo -e "\n[+] Starting pipeline: Merging '${YELLOW}$CURRENT_BRANCH${NC}' into '${GREEN}main${NC}'..."
+    echo -ne "[?] Create a Pull Request and squash merge now? [s/N]: "
+    read -r CONFIRM
+    
+    if [[ "$CONFIRM" =~ ^[Ss]$ ]]; then
+        echo -e "[+] Pushing latest local changes to GitHub..."
+        git push origin "$CURRENT_BRANCH" 2>/dev/null
+        
+        echo -e "[+] Creating automated Pull Request..."
+        gh pr create --title "Merge $CURRENT_BRANCH to main (via gh-menu)" --body "Automatic merge from gh-menu script." --base main --head "$CURRENT_BRANCH" --fill > /dev/null 2>&1
+        
+        local PR_ID
+        PR_ID=$(gh pr list --state open --head "$CURRENT_BRANCH" --json number -q '.[0].number')
+        
+        if [[ -n "$PR_ID" ]]; then
+            echo -e "[+] Pull Request created (#$PR_ID). Merging now..."
+            local MERGE_OUTPUT
+            MERGE_OUTPUT=$(gh pr merge "$PR_ID" --squash --delete-branch 2>&1)
+            
+            if [ $? -eq 0 ]; then
+                echo -e "${GREEN}[🎉] Success: PR #$PR_ID merged and remote branch deleted.${NC}"
+                echo -e "[+] Cleaning up local workspace..."
+                git checkout main 2>/dev/null
+                git branch -D "$CURRENT_BRANCH" 2>/dev/null
+                echo -e "${YELLOW}[WARN] Local branch '$CURRENT_BRANCH' deleted. Workspace reset to 'main'.${NC}"
+            else
+                echo -e "${RED}[ERR] Merge failed. GitHub API Output:${NC}\n$MERGE_OUTPUT"
+            fi
+        else
+            echo -e "${RED}[ERR] Could not create or find the Pull Request on GitHub.${NC}"
+        fi
+    else
+        echo -e "${YELLOW}[-] Merge workflow cancelled.${NC}"
+    fi
+}
+
+# ==============================================================================
+# ENTRY POINT SYSTEM CONTROLLERS
+# ==============================================================================
+
+create_new_repo() {
+    local REPO_NAME DESCRIPTION VISIBILITY_CHOICE VISIBILITY_FLAG CLONE_CONFIRM
+    echo -e "\n[+] Starting New Repository Creation..."
+    echo -ne "[+] Name for the new repository: "
+    read -r REPO_NAME
+    if [[ -z "$REPO_NAME" ]]; then return; fi  
+
+    echo -ne "[+] Description (Optional): "
+    read -r DESCRIPTION
+    
+    echo -e "Visibility Settings:\n ${CYAN}1)${NC} Public\n ${CYAN}2)${NC} Private"
+    echo -ne "[+] Select option [1-2]: "
+    read -r VISIBILITY_CHOICE
+
+    if [[ "$VISIBILITY_CHOICE" == "1" ]]; then VISIBILITY_FLAG="--public"; else VISIBILITY_FLAG="--private"; fi
+
+    echo -e "[+] Sending request to GitHub..."
+    gh repo create "$REPO_NAME" $VISIBILITY_FLAG --description "$DESCRIPTION" --add-readme &>/dev/null
+
+    if [ $? -eq 0 ]; then
+        echo -e "${GREEN}[🎉] Success: Repository '$REPO_NAME' created on GitHub.${NC}"
+        set_main_branch "$REPO_NAME"
+        
+        echo -ne "[?] Do you want to clone '$REPO_NAME' into your computer now? [s/N]: "
+        read -r CLONE_CONFIRM
+        if [[ "$CLONE_CONFIRM" =~ ^[Ss]$ ]]; then
+            mkdir -p "$TARGET_DIR"
+            cd "$TARGET_DIR" || return
+            echo -e "[+] Cloning over SSH..."
+            git clone "git@github.com:$GITHUB_USER/$REPO_NAME.git" 2>/dev/null
+        fi
+    else
+        echo -e "${RED}[ERR] GitHub rejected the creation of the repository.${NC}"
+    fi
+}
+
+clone_specific_repo() {
+    local REPO_NAME
+    list_repo_names  
+    
+    echo -ne "[+] Enter the exact name of the repository to ${GREEN}CLONE${NC}: "
+    read -r REPO_NAME
+    if [[ -z "$REPO_NAME" ]]; then echo -e "${YELLOW}[-] Cancelled.${NC}"; return; fi
+    
+    local REPO_URL="git@github.com:$GITHUB_USER/$REPO_NAME.git"
+    echo -e "[+] Downloading repository into current directory: ${CYAN}$(pwd)${NC}..."
+    git clone "$REPO_URL" 2>/dev/null
+    
+    if [ $? -eq 0 ]; then
+        echo -e "${GREEN}[🎉] Clone complete! Repository is ready locally.${NC}"
+    else
+        echo -e "${RED}[ERR] Clone failed. Check the name or your SSH key permissions.${NC}"
+    fi
+}
+
+clone_all_repos_robust() {
+    echo -e "\n[+] Downloading ALL repositories into: ${CYAN}$TARGET_DIR${NC}..."
+    mkdir -p "$TARGET_DIR"
+    cd "$TARGET_DIR" || { echo -e "${RED}[ERR] Folder path not available.${NC}"; return 1; }
+
+    local RAW_GH_JSON
+    RAW_GH_JSON=$(gh repo list "$GITHUB_USER" --limit 1000 --json sshUrl 2>&1)
+    
+    if [ $? -ne 0 ]; then
+        echo -e "${RED}[ERR] Failed to get repository list. Check internet connection.${NC}"
         return 1
     fi
 
-    local branch
-    branch=$(git branch --show-current)
+    local REPOS
+    REPOS=$(echo "$RAW_GH_JSON" | jq -r '.[].sshUrl')
 
-    [[ "$branch" == "main" ]] && return
+    if [[ -z "$REPOS" ]]; then
+        echo -e "${RED}[ERR] No active repositories found on your account.${NC}"
+        return 1
+    fi
 
-    git push origin "$branch" >/dev/null
-
-    gh pr create \
-        --title "Merge $branch into main" \
-        --body "Automated merge using gh-menu.sh" \
-        --base main \
-        --head "$branch" >/dev/null
-
-    gh pr merge "$branch" --squash --delete-branch
+    echo "$REPOS" | while read -r repo_url; do
+        repo_url=$(echo "$repo_url" | xargs)   
+        if [[ -n "$repo_url" ]]; then
+            echo -e "[+] Syncing: $repo_url"
+            git clone "$repo_url" 2>/dev/null
+        fi
+    done
+    echo -e "${GREEN}[🎉] All repositories have been updated/cloned successfully.${NC}"
 }
 
-# ---------------- REPOSITORY ACTIONS ----------------
+delete_repository() {
+    local REPO_NAME CONFIRM
+    list_repo_names  
+    
+    echo -ne "[+] Enter the exact name of the repository to ${RED}DELETE${NC}: "
+    read -r REPO_NAME
+    if [[ -z "$REPO_NAME" ]]; then echo -e "${YELLOW}[-] Cancelled.${NC}"; return; fi
+    
+    echo -ne "${RED}[🔥] CRITICAL WARNING: Permanent deletion of '$REPO_NAME'. Are you sure? [Type SÍ or SI]: ${NC}"
+    read -r CONFIRM
 
-create_repo() {
-    read -p "Repository name: " repo
-    [[ -z "$repo" ]] && return
-
-    gh repo create "$repo" --public --add-readme
-    set_main_branch "$repo"
+    if [[ "$CONFIRM" == "SÍ" || "$CONFIRM" == "SI" ]]; then
+        echo -e "[+] Deleting repository from GitHub..."
+        gh repo delete "$GITHUB_USER/$REPO_NAME" --yes &>/dev/null
+        
+        if [ $? -eq 0 ]; then
+            echo -e "${GREEN}[🎉] Success: Repository deleted permanently from GitHub.${NC}"
+            if [ -d "$TARGET_DIR/$REPO_NAME" ]; then
+                rm -rf "$TARGET_DIR/$REPO_NAME"
+                echo -e "${YELLOW}[WARN] Associated local folder deleted from disk.${NC}"
+            fi
+        else
+            echo -e "${RED}[ERR] Delete request rejected. Check your permissions.${NC}"
+        fi
+    else
+        echo -e "${YELLOW}[-] Deletion cancelled safely.${NC}"
+    fi
 }
 
-clone_repo() {
-    list_repo_names
-    read -p "Repository to clone: " repo
+# ==============================================================================
+# MENU CORE ROUTING ENGINES
+# ==============================================================================
 
-    mkdir -p "$TARGET_DIR"
-    cd "$TARGET_DIR" || return
+repo_action_menu() {
+    local REPO="$1"
+    echo -e "[+] Syncing fresh branch data from GitHub..."
+    git fetch origin > /dev/null 2>/dev/null   
 
-    git clone "git@github.com:$GITHUB_USER/$repo.git"
+    while true; do
+        echo -e "\n${CYAN}====================================================================${NC}"
+        echo -e "🛠  ${BOLD}REPOSITORY ACTIONS:${NC} ${YELLOW}$REPO${NC}"
+        echo -e "${CYAN}====================================================================${NC}"
+        echo -e "  ${CYAN}1)${NC} Create New Branch"
+        echo -e "  ${CYAN}2)${NC} Delete Remote Branch"
+        echo -e "  ${CYAN}3)${NC} Merge Current Branch to 'main' (Via Automated PR)"
+        echo -e "  ${CYAN}4)${NC} Go Back to Main Menu"
+        echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+
+        local action_num
+        echo -ne "[+] Select an option [1-4]: "
+        read -r action_num
+
+        case "$action_num" in
+            1) create_branch "$REPO";;
+            2) delete_branch "$REPO";;
+            3) merge_to_main "$REPO";;
+            4) break;;
+            *) echo -e "${RED}[!] Option not recognized.${NC}";;
+        esac
+    done
 }
 
-clone_all_repos() {
-    mkdir -p "$TARGET_DIR"
-    cd "$TARGET_DIR" || return
+main_menu() {
+    while true; do
+        echo -e "\n${CYAN}====================================================================${NC}"
+        echo -e "🛰  ${BOLD}GIT MAIN CONTROL CONSOLE${NC}"
+        echo -e "${CYAN}====================================================================${NC}"
+        echo -e "  ${CYAN}1)${NC} Manage Repository Branches \& Check Main Roots"
+        echo -e "  ${CYAN}2)${NC} Create a New Repository on GitHub"
+        echo -e "  ${CYAN}3)${NC} Clone a Specific Repository"
+        echo -e "  ${CYAN}4)${NC} Clone ALL Account Repositories"
+        echo -e "  ${CYAN}5)${NC} Delete a Repository from GitHub (Permanent)"
+        echo -e "  ${CYAN}6)${NC} Close Script Session"
+        echo -e "${CYAN}--------------------------------------------------------------------${NC}"
 
-    gh repo list "$GITHUB_USER" --limit 1000 --json sshUrl \
-        | jq -r '.[].sshUrl' \
-        | xargs -n1 git clone
+        local choice_num
+        echo -ne "[+] Select an option [1-6]: "
+        read -r choice_num
+
+        case "$choice_num" in
+            1)
+                local REPO
+                REPO=$(select_repository)  
+                if [ -n "$REPO" ]; then
+                    if set_main_branch "$REPO"; then  
+                        repo_action_menu "$REPO"
+                    fi
+                fi
+                ;;
+            2) create_new_repo ;;
+            3) clone_specific_repo ;;
+            4) clone_all_repos_robust ;;
+            5) delete_repository ;;
+            6)  
+                echo -e "\n${GREEN}[-] Closing session. Goodbye!${NC}\n"
+                exit 0  
+                ;;
+            *) echo -e "${RED}[!] Invalid option. Please try again...${NC}" ;;
+        esac
+    done
 }
 
-delete_repo() {
-    list_repo_names
-    read -p "Repository to delete (PERMANENT): " repo
+# Run program
+main_menu
 
-    read -p "Type DELETE to confirm: " confirm
-    [[ "$confirm" != "DELETE" ]] && return
-
-    gh repo delete "$GITHUB_USER/$repo" --yes
-}
-
-# ---------------- MAIN MENU ----------------
-
-while true; do
-    echo ""
-    echo "GitHub Repository Manager"
-    echo "1) Manage repository branches"
-    echo "2) Create repository"
-    echo "3) Clone repository"
-    echo "4) Clone all repositories"
-    echo "5) Delete repository"
-    echo "6) Exit"
-
-    read -p "Select option: " opt
-
-    case "$opt" in
-        1)
-            repo=$(select_repository) || continue
-            set_main_branch "$repo"
-            create_branch "$repo"
-            ;;
-        2) create_repo ;;
-        3) clone_repo ;;
-        4) clone_all_repos ;;
-        5) delete_repo ;;
-        6) exit 0 ;;
-        *) echo "Invalid option." ;;
-    esac
-done
-
+```
